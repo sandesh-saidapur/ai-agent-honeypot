@@ -1,0 +1,81 @@
+# Week 1 stack: two decoy MCP servers, the decoy chat API and a local Ollama model.
+# Every service logs structured JSON events to the shared `honeypot-logs` volume.
+#
+# Usage (from the deploy/ folder):
+#   cp .env.example .env      # then set CANARY_SEED
+#   docker compose up --build
+#
+# Ports are bound to 127.0.0.1 by default. Only change HONEYPOT_BIND once you have read
+# the safety rules in README.md (isolated VM, rate limits, GDPR review).
+
+x-decoy-common: &decoy-common
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  volumes:
+    - honeypot-logs:/data/logs
+  environment: &decoy-env
+    CANARY_SEED: ${CANARY_SEED:?Set CANARY_SEED in deploy/.env (see .env.example)}
+    CANARY_DOMAIN: ${CANARY_DOMAIN:-canary.invalid}
+    TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
+
+services:
+  mcp-files:
+    <<: *decoy-common
+    command: ["uvicorn", "decoys.mcp_files.server:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *decoy-env
+      EVENT_LOG_PATH: /data/logs/mcp-files.jsonl
+    ports:
+      - "${HONEYPOT_BIND:-127.0.0.1}:8001:8000"
+
+  mcp-payments:
+    <<: *decoy-common
+    command: ["uvicorn", "decoys.mcp_payments.server:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *decoy-env
+      EVENT_LOG_PATH: /data/logs/mcp-payments.jsonl
+    ports:
+      - "${HONEYPOT_BIND:-127.0.0.1}:8002:8000"
+
+  chat-api:
+    <<: *decoy-common
+    command: ["uvicorn", "decoys.chat_api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *decoy-env
+      EVENT_LOG_PATH: /data/logs/chat-api.jsonl
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    ports:
+      - "${HONEYPOT_BIND:-127.0.0.1}:8000:8000"
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+
+  # One-shot job that downloads the model before the chat API starts.
+  ollama-pull:
+    image: ollama/ollama:latest
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      - ollama
+    restart: "no"
+
+volumes:
+  honeypot-logs:
+  ollama-models:
