@@ -1,0 +1,28 @@
+# Ships the JSON event logs from the shared volume to OpenSearch.
+# Each file becomes its own index family: honeypot-events-YYYY.MM.DD.
+
+[sources.honeypot_logs]
+type = "file"
+include = ["/data/logs/*.jsonl"]
+read_from = "beginning"
+
+[transforms.parse_events]
+type = "remap"
+inputs = ["honeypot_logs"]
+source = '''
+parsed, err = parse_json(.message)
+if err != null {
+  abort
+}
+. = parsed
+if exists(.ts) {
+  ."@timestamp" = .ts
+}
+'''
+
+[sinks.opensearch]
+type = "elasticsearch"
+inputs = ["parse_events"]
+endpoints = ["http://opensearch:9200"]
+bulk.index = "honeypot-events-%Y.%m.%d"
+healthcheck.enabled = false
